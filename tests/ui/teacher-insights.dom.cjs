@@ -23,6 +23,10 @@ const wait=()=>new Promise(r=>setTimeout(r,30));
       if(p.pathname==='/auth/me')data={student_id:'teacher-fixture',name:'Pat Teacher',role:'teacher'};
       if(p.pathname==='/assignments')data={assignments:initial.assignments};
       if(p.pathname==='/assignment_template')data={content:'def sample():\n    pass'};
+      // The grade is problems completed over problems (4 Dec) - same total for all.
+      if(/^\/teacher\/assignments\/[^/]+\/grades$/.test(p.pathname))data={assignment_id:'hw3',problems:4,students:[
+        {student_id:'s-ana',name:'Ana Done',username:'ana@psu.edu',submitted:true,status:'submitted',completed:4,in_progress:0,not_started:0,total:4,percent:100},
+        {student_id:'s-cy',name:'Cy Partway',username:'cy@psu.edu',submitted:true,status:'submitted',completed:1,in_progress:2,not_started:1,total:4,percent:25}]};
       if(p.pathname==='/teacher/dashboard'){
         requests.push({url:p,options});
         data=p.searchParams.has('assignment_id')?fixture(p.searchParams.get('assignment_id')):payload;
@@ -99,6 +103,13 @@ const wait=()=>new Promise(r=>setTimeout(r,30));
     assert.match(caughtUp.doc.querySelector('.problem-tile .tile-count').textContent,/0\s*students need help/);
     const grades=await make(fixture(),false,'grades.html');
     assert.equal(grades.doc.querySelector('#pick').value,'hw3','Gradebook opens the assignment from the dashboard link');
+    await wait();
+    const gradeOf=name=>[...grades.doc.querySelectorAll('tbody tr')].find(tr=>tr.textContent.includes(name)).querySelector('.grade').textContent.replace(/\s+/g,' ').trim();
+    assert.equal(gradeOf('Ana Done'),'4 / 4100%','a student who completed every problem reads 4 / 4');
+    assert.equal(gradeOf('Cy Partway'),'1 / 425%');
+    assert.match(grades.doc.querySelector('#tally').textContent,/4 problems to grade/);
+    assert.match(grades.doc.body.textContent.replace(/\s+/g,' '),/1 completed · 2 in progress · 1 not started/);
+    assert.doesNotMatch(grades.doc.querySelector('#tally').textContent+grades.doc.querySelector('tbody').textContent,/step/i,'steps are not the grade');
     const assignments=await make(fixture(),false,'teacher-assignments.html');
     assert.equal(assignments.doc.querySelectorAll('#listBody tbody tr').length,2);
     assert.equal(assignments.doc.querySelector('#classInsights'),null);

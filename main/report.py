@@ -9,9 +9,10 @@ BUILD ONCE, RENDER TWICE. gather() produces ONE record - roster, assignments,
 problems, attempts, messages, plans, submissions, graphs - and render_html()
 groups it either by student (one student's whole assignment) or by problem
 (every student side by side). There is no second grading calculation anywhere
-in this module: the numbers come from grades.tally() with the student's own
-step count, exactly as the student's own page computes them, so the report and
-the site can never disagree.
+in this module: the grade is problems finished over problems
+(grades.finished_pairs), exactly as the grade sheet and the student's own page
+count them, so the report and the site can never disagree. Step credit is
+detail, from grades.tally() with the student's own step count.
 
 HTML, NOT PDF, AND THE PDF COMES FROM IT. The page carries a print stylesheet
 that expands every collapsed section and breaks pages between students, so the
@@ -27,8 +28,8 @@ from datetime import datetime, timezone
 import re
 from html import escape
 
-from .grades import (assignment_problems, percent, render_graph, step_counts,
-                     tally)
+from .grades import (_rows, assignment_problems, finished_pairs, percent,
+                     render_graph, step_counts, tally)
 
 # What a field says when the evidence was never captured. Deliberately not "0",
 # "none" or "": an unknown step count that reads as zero is a grade nobody
@@ -113,10 +114,18 @@ def gather(client, assignment_id: str, student_ids: list[str] | None = None) -> 
     if student_ids:
         q = q.in_("id", student_ids)
     roster = q.execute().data or []
+    # `solved` once for the class, not once per student.
+    solved_by: dict = {}
+    for r in _rows(client, "solved", "problem_slug", [p["slug"] for p in problems],
+                   "student_id, problem_slug", "id"):
+        solved_by.setdefault(r["student_id"], []).append(r)
 
     students = []
     for s in roster:
         history = student_history(client, s["id"])
+        solved = solved_by.get(s["id"], [])
+        done = finished_pairs(history.get("sessions") or [], solved)
+        own_work = {r["problem_slug"] for r in solved}
 
         def for_slug(key, slug, _h=history):
             return [r for r in (_h.get(key) or []) if r.get("slug") == slug]
@@ -132,7 +141,8 @@ def gather(client, assignment_id: str, student_ids: list[str] | None = None) -> 
                         if v.get("completed_at") and v.get("total_chunks")), 0) \
                 or next((int(v["total_chunks"]) for v in visits
                          if v.get("total_chunks")), 0)
-            t = tally(own or counts.get(slug, 0), subs)
+            finished = (s["id"], slug) in done
+            t = tally(own or counts.get(slug, 0), subs, finished)
             for k in agg:
                 agg[k] += t[k]
             available += t["total"]
@@ -142,7 +152,7 @@ def gather(client, assignment_id: str, student_ids: list[str] | None = None) -> 
                 if g.get("graph"):
                     graphs[g.get("kind")] = g["graph"]   # newest of each kind
 
-            done = [v for v in visits if v.get("completed_at")]
+            ended = [v for v in visits if v.get("completed_at")]
             rows.append({
                 "problem": p, "tally": t, "sessions": visits,
                 "messages": for_slug("messages", slug),
@@ -151,16 +161,22 @@ def gather(client, assignment_id: str, student_ids: list[str] | None = None) -> 
                     r.get("chunk_index") or 0, r.get("attempt") or 0,
                     str(r.get("created_at") or ""))),
                 "graphs": graphs,
-                "status": ("solved" if any(v.get("solved_independently") for v in done)
-                           else "helped" if done
+                # Solved or helped exactly when finished - the grade's rule.
+                "status": ("solved" if finished and (slug in own_work or any(
+                               v.get("solved_independently") for v in ended))
+                           else "helped" if finished
                            else "progress" if (subs or visits) else "todo"),
                 "last": max([str(v.get("started_at") or "") for v in visits]
                             + [str(r.get("created_at") or "") for r in subs]
                             + [""]),
             })
 
+        completed = sum(r["status"] in ("solved", "helped") for r in rows)
         students.append({
             "student": s, "name": full_name(s), "problems": rows,
+            # THE GRADE: problems finished over problems, same total for all.
+            "grade": {"completed": completed, "total": len(problems),
+                      "percent": percent(completed, len(problems))},
             "totals": {**agg, "available": available,
                        "percent": percent(agg["solved"], available)},
         })
@@ -472,8 +488,8 @@ def _slugify(text: str) -> str:
 
 
 def _student_summary(s: dict) -> str:
-    t = s["totals"]
-    pct = t["percent"]
+    t, g = s["totals"], s["grade"]
+    pct = g["percent"]
     rows = "".join(
         f"<tr><td>{_esc(r['problem'].get('title') or r['problem']['slug'])}</td>"
         f"<td>{_pill(r['status'])}</td><td>{_credit(r['tally'])}</td>"
@@ -482,12 +498,13 @@ def _student_summary(s: dict) -> str:
         f"<td>{_when(r['last']) or _MISSING}</td></tr>"
         for r in s["problems"])
     return (
-        f"<div class='card'><p><strong>Step credit:</strong> "
-        f"{t['solved']} / {t['available'] or '?'}"
+        f"<div class='card'><p><strong>Grade:</strong> "
+        f"{g['completed']} / {g['total']} problems completed"
         + (f" &middot; {pct}%" if pct is not None else "")
         + f"</p><div class='bar'><i style='width:{pct or 0}%'></i></div>"
-        f"<p class='sub' style='margin-top:10px'>{t['solved']} solved &middot; "
-        f"{t['shown']} answer shown &middot; {t['missed']} not done</p></div>"
+        f"<p class='sub' style='margin-top:10px'>Steps passed: {t['solved']} / "
+        f"{t['available'] or '?'}. A problem counts once every step of it "
+        f"passes with the student&rsquo;s own code.</p></div>"
         "<table><thead><tr><th>Problem</th><th>Status</th><th>Step credit</th>"
         "<th class='n'>Attempts</th><th class='n'>Submissions</th>"
         "<th>Last activity</th></tr></thead><tbody>" + rows + "</tbody></table>")
@@ -509,8 +526,8 @@ def _student_body(record: dict, s: dict, with_context: bool) -> str:
 
 def _class_body(record: dict) -> str:
     students = record["students"]
-    total_solved = sum(s["totals"]["solved"] for s in students)
-    total_avail = sum(s["totals"]["available"] for s in students)
+    total_solved = sum(s["grade"]["completed"] for s in students)
+    total_avail = sum(s["grade"]["total"] for s in students)
     active = sum(1 for s in students
                  if any(r["sessions"] or r["submissions"] for r in s["problems"]))
     pooled = percent(total_solved, total_avail)
@@ -521,7 +538,7 @@ def _class_body(record: dict) -> str:
         f"<td class='n'>{sum(1 for r in s['problems'] if r['status'] in ('solved','helped'))}</td>"
         f"<td class='n'>{sum(1 for r in s['problems'] if r['status']=='progress')}</td>"
         f"<td class='n'>{sum(1 for r in s['problems'] if r['status']=='todo')}</td>"
-        f"<td>{s['totals']['solved']} / {s['totals']['available'] or '?'}</td></tr>"
+        f"<td>{s['grade']['completed']} / {s['grade']['total']}</td></tr>"
         for s in students)
 
     out = [
@@ -530,15 +547,15 @@ def _class_body(record: dict) -> str:
         f"<tr><td>Students in export</td><td class='n'>{len(students)}</td></tr>"
         f"<tr><td>Students with recorded activity</td>"
         f"<td class='n'>{active} / {len(students)}</td></tr>"
-        f"<tr><td>Pooled step credit</td><td class='n'>{total_solved} / "
+        f"<tr><td>Problems completed, whole class</td><td class='n'>{total_solved} / "
         f"{total_avail or '?'}" + (f" &middot; {pooled}%" if pooled is not None else "")
         + "</td></tr></tbody></table>"
-        "<p class='sub'>Pooled credit is every earned step over every available "
-        "step. It is not the average of the students&rsquo; percentages.</p></div>",
+        "<p class='sub'>A student&rsquo;s grade is the problems they completed over "
+        "the problems in the assignment.</p></div>",
         "<h3>Student index</h3>",
         "<table><thead><tr><th>Student</th><th>Identity</th>"
         "<th class='n'>Completed</th><th class='n'>In progress</th>"
-        "<th class='n'>Not started</th><th>Step credit</th></tr></thead>"
+        "<th class='n'>Not started</th><th>Grade</th></tr></thead>"
         "<tbody>" + (index or "<tr><td colspan='6'>No students.</td></tr>")
         + "</tbody></table>",
     ]

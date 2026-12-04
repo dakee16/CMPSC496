@@ -35,6 +35,10 @@ class _Q:
     def order(self, *_a, **_k):
         return self
 
+    def range(self, *_a):
+        return self     # one page holds everything here; paging is tested in
+                        # test_grade_is_problems_completed.py
+
     def execute(self):
         return type("R", (), {"data": [r for r in self.rows
                                        if all(f(r) for f in self.filters)]})()

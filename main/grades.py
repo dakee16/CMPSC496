@@ -3,18 +3,16 @@ grades.py - the instructor's grade sheet, and one student's transcript.
 
 WHAT A GRADE IS HERE
 
-A problem is worked one STEP at a time, and each step ends in one of three
-states:
+PROBLEMS FINISHED over problems in the assignment (Sanan, 4 Dec): ten problems,
+seven finished, 7 / 10. The total is the same for every student. See
+finished_pairs - "finished" means exactly what it means on the student's own
+page, so the student and the instructor always see the same number.
 
-  * SOLVED   - the student's own code passed the oracle;
-  * SHOWN    - they missed twice, so main/sessions.py revealed the reference and
-               moved them on (the session is marked assisted from then on);
-  * NOT DONE - they never submitted anything for it.
-
-The grade is solved steps over all steps, so a shown step and an untouched step
-cost the same. That is the point: the reveal is a teaching device, not partial
-credit, and a student who was handed six answers has not done more work than one
-who stopped after the first.
+A problem is still worked one STEP at a time, and the record keeps each step's
+state as detail (tally): SOLVED - their code passed; SHOWN - the reference was
+revealed (never, while MAX_ATTEMPTS is None); NOT DONE. Steps are not the grade:
+students are served different splits of the same problem, and one answer can
+pass several steps at once.
 
 WHERE THE NUMBERS COME FROM
 
@@ -24,7 +22,7 @@ student was served, mt_submissions for what they sent. So a grade can never
 drift out of step with the record behind it, and the transcript this module
 prints IS the evidence for the number beside it.
 
-THE DENOMINATOR FOR AN UNTOUCHED PROBLEM
+STEP COUNTS FOR AN UNTOUCHED PROBLEM (step detail only, never the grade)
 
 A student who never opened a problem has no session, so their own records cannot
 say how many steps it had. The count comes instead from the class (any student's
@@ -47,8 +45,16 @@ _HEAVY = "=" * 72
 
 # ── the tally ────────────────────────────────────────────────────────────
 
-def tally(total_steps: int, submissions: list[dict]) -> dict:
-    """One student's standing on one problem.
+def tally(total_steps: int, submissions: list[dict], finished: bool = False) -> dict:
+    """One student's step-by-step standing on one problem. Detail for the
+    record - the GRADE is problems finished (see finished_pairs).
+
+    `finished`: the student reached the end of the problem, so every step was
+    passed - including steps their code answered AHEAD of time. One answer can
+    cover several steps (sessions.commit_outcome, covers_chunks) and is saved
+    as ONE row, against the first of them; read off the rows alone, a student
+    who wrote the whole function at step 1 had "1 of 2 steps" on a problem the
+    site had told them was finished (278 of 459 finished HW4 problems).
 
     `submissions` are that student's mt_submissions rows for this slug, in any
     order. Pure - no client, no I/O - so the rule that decides a grade can be
@@ -82,6 +88,8 @@ def tally(total_steps: int, submissions: list[dict]) -> dict:
     # A total below what we have seen means the count is stale or missing; the
     # evidence outranks it. A denominator must never be smaller than its parts.
     total = max(int(total_steps or 0), len(by_step))
+    if finished:
+        solved = total - shown
     return {"total": total, "solved": solved, "shown": shown,
             "missed": max(0, total - solved - shown),
             "attempted": bool(by_step)}
@@ -96,15 +104,33 @@ def percent(solved: int, total: int) -> int | None:
 
 # ── reading the archive ──────────────────────────────────────────────────
 
-def _rows(client, table: str, column: str, values: list, select: str) -> list[dict]:
-    """One `in` query, or nothing when there is nothing to ask about.
+_PAGE = 1000           # the most rows the database returns for one request
+
+
+def _rows(client, table: str, column: str, values: list, select: str,
+          order: str) -> list[dict]:
+    """Every row of one `in` query, or nothing when there is nothing to ask about.
 
     Supabase turns an empty `in_` list into a filter that matches everything,
     which on mt_submissions is the whole class's work. Guarding here means no
-    caller can trip that."""
+    caller can trip that.
+
+    EVERY row, page by page. The database hands back at most 1000 rows a
+    request and says nothing about the rest. This was one request, so on 4 Dec
+    the grade sheet read 1000 of HW4's 1751 submissions: 41 students had
+    finished the homework and the sheet showed one of them at 100%. Pages are
+    taken in a fixed order (`order`, a unique column) - pages of an
+    unordered query can skip or repeat rows."""
     if client is None or not values:
         return []
-    return client.table(table).select(select).in_(column, values).execute().data or []
+    out = []
+    while True:
+        page = (client.table(table).select(select).in_(column, values)
+                .order(order).range(len(out), len(out) + _PAGE - 1)
+                .execute().data or [])
+        out.extend(page)
+        if len(page) < _PAGE:
+            return out
 
 
 def step_counts(client, problems: list[dict]) -> dict[str, int]:
@@ -116,7 +142,8 @@ def step_counts(client, problems: list[dict]) -> dict[str, int]:
     minutes of model work."""
     slugs = [p["slug"] for p in problems]
     counts: dict[str, int] = {}
-    for row in _rows(client, "mt_sessions", "slug", slugs, "slug, total_chunks"):
+    for row in _rows(client, "mt_sessions", "slug", slugs, "slug, total_chunks",
+                     "session_id"):
         n = int(row.get("total_chunks") or 0)
         if n > counts.get(row["slug"], 0):
             counts[row["slug"]] = n
@@ -169,48 +196,59 @@ def roster(client) -> list[dict]:
                                        r["username"]))
 
 
+def finished_pairs(sessions: list[dict], solved: list[dict]) -> set[tuple[str, str]]:
+    """(student_id, slug) for every problem a student has FINISHED.
+
+    THE GRADE IS PROBLEMS FINISHED over problems in the assignment (Sanan, 4
+    Dec): four problems, four finished, 4 / 4. The total is the same for every
+    student, whatever steps their problems were split into. Finished means the
+    same here as on the student's own page (main/student_progress.py, status
+    solved or helped), so the two can never disagree: a session that reached
+    its end, or a `solved` row. Answers are never revealed (MAX_ATTEMPTS is
+    None), so the only way to the end is the student's own passing code."""
+    done = {(r["student_id"], r["slug"]) for r in sessions if r.get("completed_at")}
+    return done | {(r["student_id"], r["problem_slug"]) for r in solved}
+
+
 def grade_sheet(client, assignment_id: str) -> dict:
     """One row per student for one assignment.
 
-    Four queries for the whole class, not four per student: a section of thirty
-    against an assignment of twenty problems would otherwise be hundreds of
-    round trips to render one table."""
+    Three reads for the whole class, not three per student: a section of
+    seventy against an assignment of ten problems would otherwise be hundreds
+    of round trips to render one table."""
     problems = assignment_problems(client, assignment_id)
     slugs = [p["slug"] for p in problems]
-    counts = step_counts(client, problems)
-    total_steps = sum(counts.get(s, 0) for s in slugs)
-
-    subs: dict[str, dict[str, list[dict]]] = {}
-    for row in _rows(client, "mt_submissions", "slug", slugs,
-                     "student_id, slug, chunk_index, verdict"):
-        subs.setdefault(row["student_id"], {}).setdefault(
-            row["slug"], []).append(row)
+    sessions = _rows(client, "mt_sessions", "slug", slugs,
+                     "student_id, slug, completed_at", "session_id")
+    sent = {(r["student_id"], r["slug"]) for r in
+            _rows(client, "mt_submissions", "slug", slugs, "student_id, slug", "id")}
+    done = finished_pairs(sessions, _rows(
+        client, "solved", "problem_slug", slugs, "student_id, problem_slug", "id"))
+    opened = {(r["student_id"], r["slug"]) for r in sessions} | sent
 
     # THREE STATES, NOT TWO. "Missing" beside a name that spent an hour on the
     # problem is wrong - but so was the old fix, counting a student who only
     # OPENED a problem as "Submitted": an instructor saw "Submitted, 0 solved"
     # and could not tell what had happened. Sent code, opened only, and
     # nothing at all are three different things, and the sheet says which.
-    started = {r["student_id"] for r in
-               _rows(client, "mt_sessions", "slug", slugs, "student_id, slug")}
+    senders = {sid for sid, _ in sent | done}
+    starters = {sid for sid, _ in opened}
 
     rows = []
     for st in roster(client):
-        mine = subs.get(st["id"], {})
-        agg = {"solved": 0, "shown": 0, "missed": 0}
-        for slug in slugs:
-            t = tally(counts.get(slug, 0), mine.get(slug, []))
-            for k in agg:
-                agg[k] += t[k]
-        rows.append({"student_id": st["id"], "name": st["name"],
+        sid = st["id"]
+        completed = sum((sid, s) in done for s in slugs)
+        in_progress = sum((sid, s) in opened and (sid, s) not in done for s in slugs)
+        rows.append({"student_id": sid, "name": st["name"],
                      "username": st["username"],
-                     "submitted": bool(mine),
-                     "status": ("submitted" if mine else
-                                "started" if st["id"] in started else "missing"),
-                     **agg, "total": total_steps,
-                     "percent": percent(agg["solved"], total_steps)})
+                     "submitted": sid in senders,
+                     "status": ("submitted" if sid in senders else
+                                "started" if sid in starters else "missing"),
+                     "completed": completed, "in_progress": in_progress,
+                     "not_started": len(slugs) - completed - in_progress,
+                     "total": len(slugs), "percent": percent(completed, len(slugs))})
     return {"assignment_id": assignment_id, "problems": len(problems),
-            "total_steps": total_steps, "students": rows}
+            "students": rows}
 
 
 # ── the transcript ───────────────────────────────────────────────────────
@@ -298,11 +336,13 @@ def transcript(client, assignment_id: str, student_id: str) -> tuple[str, str]:
     problems = assignment_problems(client, assignment_id)
     counts = step_counts(client, problems)
     history = student_history(client, student_id)
+    done = finished_pairs(history.get("sessions") or [], client.table("solved").select(
+        "student_id, problem_slug").eq("student_id", student_id).execute().data or [])
 
     def for_slug(key, slug):
         return [r for r in (history.get(key) or []) if r.get("slug") == slug]
 
-    agg = {"solved": 0, "shown": 0, "missed": 0}
+    completed = 0
     bodies = []
     for i, p in enumerate(problems, 1):
         slug = p["slug"]
@@ -320,12 +360,13 @@ def transcript(client, assignment_id: str, student_id: str) -> tuple[str, str]:
                      if s.get("completed_at") and s.get("total_chunks")), 0) \
             or next((int(s["total_chunks"]) for s in _visits
                      if s.get("total_chunks")), 0)
-        t = tally(_own or counts.get(slug, 0), subs)
-        for k in agg:
-            agg[k] += t[k]
+        finished = (student_id, slug) in done
+        completed += finished
+        t = tally(_own or counts.get(slug, 0), subs, finished)
 
         out = [_HEAVY, f"PROBLEM {i} of {len(problems)}: {p.get('title') or slug}",
                f"slug: {slug}", _HEAVY, "",
+               f"Completed: {'yes' if finished else 'no'}",
                f"Steps: {t['total']} total | {t['solved']} solved | "
                f"{t['shown']} answer shown | {t['missed']} not done", ""]
 
@@ -395,23 +436,15 @@ def transcript(client, assignment_id: str, student_id: str) -> tuple[str, str]:
             out.append("")
         bodies.append("\n".join(out).rstrip() + "\n")
 
-    total = sum(counts.get(p["slug"], 0) for p in problems)
-    pct = percent(agg["solved"], total)
+    pct = percent(completed, len(problems))
     head = [_HEAVY, "MICROTUTOR TRANSCRIPT", _HEAVY,
             f"Student    : {name} <{student['username']}>",
             f"Assignment : {meta.get('name') or assignment_id}",
             f"Generated  : {_when(datetime.now(timezone.utc).isoformat())}", "",
-            f"GRADE      : {agg['solved']} / {total} steps solved"
+            f"GRADE      : {completed} / {len(problems)} problems completed"
             + (f"  ({pct}%)" if pct is not None else "  (nothing to grade yet)"),
-            "             " + f"{agg['solved']} solved, "
-            + (f"{agg['shown']} answer shown, " if agg["shown"] else "")
-            + f"{agg['missed']} not done",
-            "", "A step counts as solved only when the student's own code passed."]
-    # Only worth saying where it can still happen. With no attempt limit the
-    # answer is never revealed, and a line explaining how a revealed answer
-    # scores is a rule about a thing that does not exist.
-    head += (["A revealed answer scores the same as one never attempted.", ""]
-             if agg["shown"] else [""])
+            "", "A problem counts once the student finishes it - every step "
+            "passed with their own code.", ""]
 
     stem = "".join(c if c.isalnum() else "-" for c in name.lower()).strip("-")
     # A blank line between problems, or the last "(none recorded)" of one runs

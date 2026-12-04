@@ -373,11 +373,23 @@ def student_history(client, student_id: str, slug: str | None = None) -> dict:
                        ("mt_messages", "messages"),
                        ("mt_designs", "designs"),
                        ("mt_graphs", "graphs")):
-        q = client.table(table).select("*").eq("student_id", student_id)
-        if slug:
-            q = q.eq("slug", slug)
         order_col = "started_at" if table == "mt_sessions" else "created_at"
-        out[key] = q.order(order_col, desc=False).execute().data
+        unique = "session_id" if table == "mt_sessions" else "id"
+        # EVERY row, page by page: the database returns at most 1000 a request
+        # and says nothing about the rest (the grade sheet lost 751 of HW4's
+        # submissions that way). One student's chat across an assignment can
+        # pass 1000 turns. `unique` breaks ties so pages never skip or repeat.
+        rows: list = []
+        while True:
+            q = client.table(table).select("*").eq("student_id", student_id)
+            if slug:
+                q = q.eq("slug", slug)
+            page = (q.order(order_col, desc=False).order(unique)
+                    .range(len(rows), len(rows) + 999).execute().data or [])
+            rows.extend(page)
+            if len(page) < 1000:
+                break
+        out[key] = rows
     return out
 
 

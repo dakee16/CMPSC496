@@ -12,11 +12,11 @@ let gradeRequest=0,visibleAssignment=null;
 function gradeCell(r){
   const pct = r.percent === null ? "" : `<span class="pct">${r.percent}%</span>`;
   return `<div class="grade">
-      <span class="frac">${r.solved} / ${r.total}</span>${pct}
+      <span class="frac">${r.completed} / ${r.total}</span>${pct}
     </div>
-    <div class="split"><b>${r.solved}</b> solved &middot;
-      <b>${r.shown}</b> answer shown &middot;
-      <b>${r.missed}</b> not done</div>
+    <div class="split"><b>${r.completed}</b> completed &middot;
+      <b>${r.in_progress}</b> in progress &middot;
+      <b>${r.not_started}</b> not started</div>
     ${r.percent === null ? "" : `<div class="grade-track" aria-hidden="true"><i style="width:${Math.max(0, Math.min(100, Number(r.percent) || 0))}%"></i></div>`}`;
 }
 
@@ -135,14 +135,13 @@ async function loadGrades(force=false){
   ROWS = d.students || [];
   paintGradeStats(ROWS);
   $("tally").textContent =
-    `${d.problems} problem${d.problems === 1 ? "" : "s"} ready · `
-    + `${d.total_steps} step${d.total_steps === 1 ? "" : "s"} to grade`;
+    `${d.problems} problem${d.problems === 1 ? "" : "s"} to grade`;
 
-  if (!d.total_steps){
-    // Zero steps is not zero marks. Saying so beats a table of 0 / 0 rows that
-    // reads like the whole class failed.
+  if (!d.problems){
+    // Zero problems is not zero marks. Saying so beats a table of 0 / 0 rows
+    // that reads like the whole class failed.
     $("body").innerHTML = empty("Nothing to grade in this assignment yet.",
-      "No problem in it has been split into steps, so there is no denominator.");
+      "No problem in it is ready, so there is no denominator.");
     return;
   }
   if (!ROWS.length){
