@@ -148,6 +148,8 @@ are listed by `sudo k3s ctr images ls | grep acadia`.
 
 ## Before production
 
+- **On AWS EKS instead of one k3s server:** see `EKS.md`.
+
 - **Database:** use managed Postgres with backups (RDS, or Supabase's own
   Postgres through its pooler), not the in-cluster one. Set `DATABASE_URL` in
   `app.env` and `OVERLAY=production`.
