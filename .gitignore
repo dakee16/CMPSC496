@@ -20,3 +20,6 @@ assignment_hw3.py
 
 # Kubernetes secrets and generated passwords (k8s/scripts/deploy.sh)
 k8s/secrets/
+
+# Keys for AWS and SSH. Never commit these.
+*.pem

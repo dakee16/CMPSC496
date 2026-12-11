@@ -1,0 +1,18 @@
+# EKS ships gp2 as its default class, through the old in-tree driver. This is
+# gp3 through the EBS CSI driver, and the new default, so Redis (and the test
+# overlay's Postgres) get a volume with no storageClassName set.
+# WaitForFirstConsumer creates the disk in the zone where the pod lands.
+# install-eks.sh applies this and unmarks gp2.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3
+  annotations:
+    storageclass.kubernetes.io/is-default-class: "true"
+provisioner: ebs.csi.aws.com
+parameters:
+  type: gp3
+  encrypted: "true"
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
+reclaimPolicy: Delete

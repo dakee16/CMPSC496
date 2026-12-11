@@ -1,0 +1,56 @@
+# The EKS cluster, for eksctl:
+#
+#     eksctl create cluster -f k8s/eks/cluster.yaml        (about 15 minutes)
+#     eksctl delete cluster -f k8s/eks/cluster.yaml        (stops the billing)
+#
+# Edit region and instance type to taste. Kubernetes version is left to
+# eksctl's default, which is the newest it supports.
+#
+# What the app needs that EKS does not give you by default, and where it is set:
+#   network policies   vpc-cni addon, enableNetworkPolicy. Without it the runner
+#                      isolation in k8s/base/network-policies.yaml does nothing
+#   disk for Redis     aws-ebs-csi-driver addon (and the gp3 class, install-eks.sh)
+#   node autoscaling   the cluster-autoscaler service account and node tags below
+#   no metadata theft  disablePodIMDS: a pod cannot read the node's AWS credentials
+apiVersion: eksctl.io/v1alpha5
+kind: ClusterConfig
+
+metadata:
+  name: acadia
+  region: us-east-2
+
+iam:
+  withOIDC: true
+  serviceAccounts:
+    - metadata:
+        name: cluster-autoscaler
+        namespace: kube-system
+      wellKnownPolicies:
+        autoScaler: true
+
+addons:
+  - name: vpc-cni
+    configurationValues: '{"enableNetworkPolicy": "true"}'
+  - name: kube-proxy
+  - name: coredns
+  - name: aws-ebs-csi-driver
+    wellKnownPolicies:
+      ebsCSIController: true
+
+managedNodeGroups:
+  - name: acadia
+    instanceType: m7i-flex.large      # 2 vCPU, 8 GB. m7i-flex.xlarge for more headroom
+    amiFamily: AmazonLinux2023
+    minSize: 2
+    desiredCapacity: 2
+    maxSize: 6
+    volumeSize: 40
+    volumeType: gp3
+    disablePodIMDS: true
+    # Public subnets: no NAT gateway to pay for. Nodes still only accept traffic
+    # the load balancer and cluster forward. Use privateNetworking: true if your
+    # organisation requires nodes without public addresses (adds a NAT gateway).
+    privateNetworking: false
+    tags:
+      k8s.io/cluster-autoscaler/enabled: "true"
+      k8s.io/cluster-autoscaler/acadia: owned

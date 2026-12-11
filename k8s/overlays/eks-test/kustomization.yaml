@@ -1,0 +1,11 @@
+# EKS with Postgres inside the cluster, on an EBS volume, for trying things out.
+# No backups: use the eks overlay with RDS for anything students depend on.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: acadia
+
+resources:
+  - ../../base
+
+components:
+  - ../../components/in-cluster-postgres

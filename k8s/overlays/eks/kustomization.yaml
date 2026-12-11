@@ -1,0 +1,28 @@
+# EKS with a managed database: DATABASE_URL in k8s/secrets/app.env points at RDS
+# (see EKS.md). Same app and runner as every other overlay. The runner is NOT
+# under gVisor here, because EKS nodes do not ship it - the fence is the
+# network policy, non-root, a read-only filesystem and the harness in
+# main/execution.py. Restrict who can sign in (MICROTUTOR_ALLOWED_EMAILS or
+# MICROTUTOR_ALLOWED_CIDRS) until gVisor is added to the nodes.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: acadia
+
+resources:
+  - ../../base
+
+patches:
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: acadia-app
+    patch: |-
+      - op: replace
+        path: /spec/maxReplicas
+        value: 8
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: acadia-runner
+    patch: |-
+      - op: replace
+        path: /spec/maxReplicas
+        value: 12

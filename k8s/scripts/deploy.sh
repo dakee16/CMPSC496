@@ -7,6 +7,10 @@
 #     bash k8s/scripts/deploy.sh
 #     IMPORT_DATA=acadia-data.tgz bash k8s/scripts/deploy.sh   (first time, KUBERNETES.md)
 #     IMAGE=acadia:3f2a9c1 bash k8s/scripts/deploy.sh          (roll back)
+#     OVERLAY=eks bash k8s/scripts/deploy.sh                   (EKS + RDS, EKS.md)
+#
+# OVERLAY: test (k3s, Postgres in the cluster), production (k3s, DATABASE_URL,
+# gVisor), eks (EKS, DATABASE_URL), eks-test (EKS, Postgres in the cluster).
 #
 # Reads k8s/secrets/app.env (your .env) and k8s/secrets/deploy.env.
 set -euo pipefail
@@ -24,6 +28,9 @@ cli_image="${IMAGE:-}"
 IMAGE="${cli_image:-${IMAGE:-}}"
 IMAGE="${IMAGE:-$(cat "$SECRETS/last-image" 2>/dev/null || true)}"
 OVERLAY="${OVERLAY:-test}"
+# The overlays that run their own Postgres. The others read DATABASE_URL.
+INCLUSTER_PG=""
+case "$OVERLAY" in test|eks-test) INCLUSTER_PG=1 ;; esac
 TLS_ISSUER="${TLS_ISSUER:-selfsigned}"
 
 # k3s's kubectl falls back to /etc/rancher/k3s/k3s.yaml, which only root can
@@ -32,6 +39,17 @@ if [ -z "${KUBECONFIG:-}" ] && [ -r "$HOME/.kube/config" ]; then
     export KUBECONFIG="$HOME/.kube/config"
 fi
 command -v kubectl >/dev/null || fail "kubectl not found - run k8s/scripts/install-server.sh"
+
+# Applying a k3s overlay to EKS (or the reverse) is an easy mistake when both
+# kubeconfigs sit on one machine, and it half-works. Refuse it up front.
+if [ -z "${SKIP_CONTEXT_CHECK:-}" ]; then
+    ctx="$(kubectl config current-context 2>/dev/null || true)"
+    case "$OVERLAY:$ctx" in
+        eks*:*eks*) ;;
+        eks*:*) fail "OVERLAY=$OVERLAY needs an EKS cluster but kubectl points at '$ctx'. Run: aws eks update-kubeconfig --name acadia --region <region>" ;;
+        *:*eks*) fail "kubectl points at the EKS cluster '$ctx' but OVERLAY=$OVERLAY is for k3s. Use OVERLAY=eks or eks-test" ;;
+    esac
+fi
 [ -n "$IMAGE" ] || fail "no image - run k8s/scripts/build-image.sh first"
 [ -n "${ACADIA_HOST:-}" ] || fail "ACADIA_HOST is unset - see k8s/deploy.env.example"
 [ -f "$SECRETS/app.env" ] || fail "$SECRETS/app.env is missing - copy your .env there"
@@ -91,7 +109,7 @@ pgpass="$(env_value POSTGRES_PASSWORD "$GEN")"
 ( umask 077; printf 'MICROTUTOR_RUNNER_TOKEN=%s\nPOSTGRES_PASSWORD=%s\n' "$token" "$pgpass" > "$GEN" )
 
 printf 'MICROTUTOR_RUNNER_TOKEN=%s\n' "$token" > "$WORK/generated.env"
-if [ "$OVERLAY" = test ]; then
+if [ -n "$INCLUSTER_PG" ]; then
     # Hex password, so it needs no escaping inside the URL.
     printf 'DATABASE_URL=postgresql://acadia:%s@acadia-postgres:5432/acadia\n' "$pgpass" >> "$WORK/generated.env"
 else
@@ -121,17 +139,17 @@ else
 fi
 apply_secret acadia-app "$WORK/app.env"
 apply_secret acadia-generated "$WORK/generated.env"
-if [ "$OVERLAY" = test ]; then
+if [ -n "$INCLUSTER_PG" ]; then
     printf 'POSTGRES_PASSWORD=%s\n' "$pgpass" > "$WORK/postgres.env"
     apply_secret acadia-postgres "$WORK/postgres.env"
 fi
 
 kubectl kustomize "k8s/overlays/$OVERLAY" | render > "$WORK/all.yaml"
 
-step "data tier (Redis$( [ "$OVERLAY" = test ] && echo ', Postgres'))"
+step "data tier (Redis$( [ -n "$INCLUSTER_PG" ] && echo ', Postgres'))"
 kubectl apply -f "$WORK/all.yaml" -l acadia.io/tier=data
 kubectl -n "$NS" rollout status statefulset/acadia-redis --timeout=300s
-if [ "$OVERLAY" = test ]; then
+if [ -n "$INCLUSTER_PG" ]; then
     kubectl -n "$NS" rollout status statefulset/acadia-postgres --timeout=300s
 fi
 
