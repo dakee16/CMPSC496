@@ -113,6 +113,41 @@ from the old server, use `IMPORT_DATA=...` exactly as in `KUBERNETES.md`.
 git pull && REGISTRY=... bash k8s/scripts/build-image.sh && bash k8s/scripts/deploy.sh
 ```
 
+## EKS Auto Mode
+
+A cluster made in the console with the default ("quick") settings is **Auto Mode**:
+AWS runs the nodes (named `i-...`), and provides the disk driver, the load
+balancer controller, network policy enforcement and node scaling. `install-eks.sh`
+detects this and:
+
+- creates the `gp3` class with Auto Mode's driver (`ebs.csi.eks.amazonaws.com`)
+- gives Traefik's service `loadBalancerClass: eks.amazonaws.com/nlb` and an
+  internet-facing scheme (`k8s/cluster/eks-auto-traefik-values.yaml`)
+- skips the node autoscaler and the `vpc-cni` add-on, which do nothing there
+
+Public subnets still need the tag `kubernetes.io/role/elb=1`, or the load
+balancer cannot be built ("unable to resolve at least one subnet"):
+
+```bash
+SUBNETS=$(aws eks describe-cluster --name CLUSTER --query 'cluster.resourcesVpcConfig.subnetIds' --output text)
+aws ec2 create-tags --resources $SUBNETS --tags Key=kubernetes.io/role/elb,Value=1
+```
+
+If an earlier attempt left a failed Traefik release, `helm uninstall traefik -n traefik` first.
+
+## Check the runner is isolated
+
+The runner must not reach the network, and a policy that nothing enforces looks
+exactly like one that works. After deploying, this must **fail** (it should print
+an error, not `connected`):
+
+```bash
+kubectl -n acadia exec deploy/acadia-runner -- python -c "import socket; socket.create_connection(('1.1.1.1', 443), 4); print('connected')"
+```
+
+If it prints `connected`, stop: student code can reach the internet. Do not open
+the site to students until it does not.
+
 ## Before real students
 
 - **Student code is not under gVisor.** EKS nodes do not ship it. The runner

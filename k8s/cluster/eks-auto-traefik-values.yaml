@@ -1,0 +1,11 @@
+# Added on top of eks-traefik-values.yaml on an EKS Auto Mode cluster. Auto
+# Mode builds load balancers with its own controller, which only takes services
+# that ask for it by class, and makes them internal unless told otherwise.
+# Instance targets with externalTrafficPolicy: Local keep the client's real IP.
+service:
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-type: null   # the legacy way; replaced by the class below
+    service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
+    service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: instance
+  spec:
+    loadBalancerClass: eks.amazonaws.com/nlb
