@@ -53,7 +53,13 @@ if kubectl get storageclass gp2 >/dev/null 2>&1; then
 fi
 
 step "metrics-server (the autoscalers read it)"
-kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+# Console-made clusters often have it already, as an EKS add-on. Applying our
+# copy over that one fails on its immutable selector, so leave it alone.
+if kubectl -n kube-system get deploy metrics-server >/dev/null 2>&1; then
+    echo "already installed, leaving it as it is"
+else
+    kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+fi
 kubectl -n kube-system rollout status deploy/metrics-server --timeout=300s
 
 step "cert-manager (TLS certificates)"
