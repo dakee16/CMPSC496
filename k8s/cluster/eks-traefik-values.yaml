@@ -21,11 +21,12 @@ providers:
     enabled: true
 
 service:
-  type: LoadBalancer
   annotations:
     service.beta.kubernetes.io/aws-load-balancer-type: nlb
     service.beta.kubernetes.io/aws-load-balancer-cross-zone-load-balancing-enabled: "true"
+  # Newer chart versions take the service type under spec.
   spec:
+    type: LoadBalancer
     externalTrafficPolicy: Local
 
 additionalArguments:
