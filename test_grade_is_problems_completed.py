@@ -225,3 +225,75 @@ def test_a_students_record_is_read_past_the_1000_row_cap(db):
                                 for i in range(1200)]
     got = student_history(db, "ana")["messages"]
     assert sorted(m["id"] for m in got) == list(range(1200))
+
+
+# ── the grades file: numbers only (18 Dec) ──────────────────────────────────
+#
+# Daksh: the class report has EVERYTHING and is not feasible to load when all
+# that is needed is each student's grade, and each question's under it. The
+# file must say exactly what the sheet, the transcript and the report say.
+
+def _grades_text(db):
+    from main import grades
+    return grades.grades_file(db, "hw4")
+
+
+def test_the_grades_file_is_each_grade_then_each_question(db):
+    name, text = _grades_text(db)
+    assert name == "homework-4-grades.txt"
+    blocks = {b.splitlines()[0]: b.splitlines()[1:] for b in text.split("\n\n")[1:]}
+    assert blocks == {
+        # One answer passed both of put's steps: credited 2/2, as the sheet does.
+        "ana A (ana@psu.edu) - 3/4": ["  Q1. PUT - 2/2", "  Q2. GET - 3/3",
+                                      "  Q3. UPDATE - 2/2", "  Q4. CLEAR - 1/3"],
+        # Ben was served a two-step get: graded out of HIS steps, not Ana's three.
+        "ben B (ben@psu.edu) - 4/4": ["  Q1. PUT - 2/2", "  Q2. GET - 2/2",
+                                      "  Q3. UPDATE - 2/2", "  Q4. CLEAR - 3/3"],
+        "cy C (cy@psu.edu) - 0/4": ["  Q1. PUT - 1/2", "  Q2. GET - 2/3",
+                                    "  Q3. UPDATE - 0/2", "  Q4. CLEAR - 0/3"],
+        # Finished get long ago, recorded only in `solved`, never a session.
+        "dee D (dee@psu.edu) - 1/4": ["  Q1. PUT - 0/2", "  Q2. GET - 3/3",
+                                      "  Q3. UPDATE - 0/2", "  Q4. CLEAR - 0/3"],
+    }, text
+
+
+def test_the_grades_file_agrees_with_the_grade_sheet(db):
+    """Past the 1000-row cap too - the bug the 4 Dec fix was for."""
+    db.tables["students"] += [_student("ewa", "E")]
+    db.tables["mt_sessions"] += [_session(f"a-{i:04d}", "ewa", "clear", 3, False) for i in range(1100)]
+    db.tables["mt_sessions"].append(_session("z-ewa-put", "ewa", "put", 2, True))
+    _name, text = _grades_text(db)
+    for sid, row in _sheet(db).items():
+        assert f"({sid}@psu.edu) - {row['completed']}/{row['total']}" in text, sid
+
+
+def test_the_grades_file_leaves_out_instructors(db):
+    db.tables["students"].append({**_student("prof", "P"), "role": "teacher"})
+    assert "prof@psu.edu" not in _grades_text(db)[1]
+
+
+def test_the_grades_file_with_nothing_ready_says_so(db):
+    db.tables["problems"] = []
+    text = _grades_text(db)[1]
+    assert "nothing to grade" in text and "@psu.edu" not in text
+
+
+def test_only_an_instructor_can_download_the_grades(db, monkeypatch):
+    from fastapi.testclient import TestClient
+    from frontend import api_server
+    from main import auth
+    monkeypatch.setattr(auth, "SESSION_SECRET", "test-secret-not-a-real-key")
+    monkeypatch.setattr(auth, "ALLOWED_EMAILS", frozenset())
+    monkeypatch.setattr(api_server, "_SB", db)
+    c = TestClient(api_server.app)
+    url = "/teacher/assignments/hw4/grades/download"
+
+    assert c.get(url).status_code == 401
+    c.cookies.set(auth.SESSION_COOKIE, auth.issue_session(_student("ana", "A")))
+    assert c.get(url).status_code == 403
+    c.cookies.set(auth.SESSION_COOKIE, auth.issue_session({**_student("prof", "P"), "role": "teacher"}))
+    r = c.get(url)
+    assert r.status_code == 200
+    assert r.headers["content-disposition"] == 'attachment; filename="homework-4-grades.txt"'
+    assert r.headers["content-type"].startswith("text/plain")
+    assert "ana A (ana@psu.edu) - 3/4" in r.text

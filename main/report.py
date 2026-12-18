@@ -28,8 +28,8 @@ from datetime import datetime, timezone
 import re
 from html import escape
 
-from .grades import (_rows, assignment_problems, finished_pairs, percent,
-                     render_graph, step_counts, tally)
+from .grades import (_rows, assignment_problems, finished_pairs, own_steps,
+                     percent, render_graph, step_counts, tally)
 
 # What a field says when the evidence was never captured. Deliberately not "0",
 # "none" or "": an unknown step count that reads as zero is a grade nobody
@@ -137,12 +137,8 @@ def gather(client, assignment_id: str, student_ids: list[str] | None = None) -> 
             visits = for_slug("sessions", slug)
             # The student's OWN step count - never the class-wide maximum. See
             # main/student_progress.py for the bug that rule exists to stop.
-            own = next((int(v["total_chunks"]) for v in visits
-                        if v.get("completed_at") and v.get("total_chunks")), 0) \
-                or next((int(v["total_chunks"]) for v in visits
-                         if v.get("total_chunks")), 0)
             finished = (s["id"], slug) in done
-            t = tally(own or counts.get(slug, 0), subs, finished)
+            t = tally(own_steps(visits) or counts.get(slug, 0), subs, finished)
             for k in agg:
                 agg[k] += t[k]
             available += t["total"]

@@ -210,6 +210,75 @@ def finished_pairs(sessions: list[dict], solved: list[dict]) -> set[tuple[str, s
     return done | {(r["student_id"], r["problem_slug"]) for r in solved}
 
 
+def own_steps(visits: list[dict]) -> int:
+    """How many steps THIS student was served on one problem, from their own
+    sessions for it (oldest first): one they finished, else any they opened,
+    else 0 - and the caller falls back to the class-wide step_counts().
+
+    Never the class-wide maximum first: a student served a two-step split of a
+    problem someone else got in three would be graded "2 of 3", a step they
+    were never given. One rule, shared by the transcript, the report and the
+    grades file, so the three can never disagree."""
+    return next((int(v["total_chunks"]) for v in visits
+                 if v.get("completed_at") and v.get("total_chunks")), 0) \
+        or next((int(v["total_chunks"]) for v in visits if v.get("total_chunks")), 0)
+
+
+def grades_file(client, assignment_id: str) -> tuple[str, str]:
+    """(filename, text): every student's grade on one assignment, and each
+    question's step credit under it. Numbers only.
+
+        Ana Lee (abc123@psu.edu) - 3/4
+          Q1. CacheList.put - 2/2
+          Q2. CacheList.get - 1/3
+
+    The class report carries every message, plan and submission and reads each
+    student's whole history - minutes for a class, when all the instructor
+    wanted was the numbers. This is a handful of class-wide reads, and the
+    numbers are the SAME rules: the grade is finished_pairs (problems completed
+    over problems), each question is tally() with the student's own step
+    count - exactly what the grade sheet, the transcript and the report say."""
+    meta = (client.table("assignments").select("id, name").eq(
+        "id", assignment_id).limit(1).execute().data or [{}])[0]
+    problems = assignment_problems(client, assignment_id)
+    slugs = [p["slug"] for p in problems]
+    counts = step_counts(client, problems)
+    sessions = _rows(client, "mt_sessions", "slug", slugs,
+                     "student_id, slug, total_chunks, started_at, completed_at",
+                     "session_id")
+    done = finished_pairs(sessions, _rows(
+        client, "solved", "problem_slug", slugs, "student_id, problem_slug", "id"))
+    visits: dict[tuple, list] = {}
+    for r in sorted(sessions, key=lambda r: str(r.get("started_at") or "")):
+        visits.setdefault((r["student_id"], r["slug"]), []).append(r)
+    subs: dict[tuple, list] = {}
+    for r in _rows(client, "mt_submissions", "slug", slugs,
+                   "student_id, slug, chunk_index, verdict", "id"):
+        subs.setdefault((r["student_id"], r["slug"]), []).append(r)
+
+    name = meta.get("name") or assignment_id
+    out = [f"{name} - grades",
+           f"Generated: {_when(datetime.now(timezone.utc).isoformat())}",
+           f"Grade = problems completed / {len(problems)} problems. "
+           "Each question = steps passed / steps.", ""]
+    if not problems:
+        out.append("No problem in this assignment is ready yet, so there is nothing to grade.")
+    for st in roster(client) if problems else []:
+        sid = st["id"]
+        completed = sum((sid, s) in done for s in slugs)
+        out.append(f"{st['name']} ({st['username']}) - {completed}/{len(slugs)}")
+        for i, p in enumerate(problems, 1):
+            key = (sid, p["slug"])
+            t = tally(own_steps(visits.get(key, [])) or counts.get(p["slug"], 0),
+                      subs.get(key, []), key in done)
+            out.append(f"  Q{i}. {p.get('title') or p['slug']} - {t['solved']}/{t['total']}")
+        out.append("")
+
+    stem = "-".join(filter(None, "".join(
+        c if c.isalnum() else " " for c in name.lower()).split()))
+    return f"{stem or 'assignment'}-grades.txt", "\n".join(out).rstrip() + "\n"
+
+
 def grade_sheet(client, assignment_id: str) -> dict:
     """One row per student for one assignment.
 
@@ -355,14 +424,10 @@ def transcript(client, assignment_id: str, student_id: str) -> tuple[str, str]:
         # done" - a step they were never given, recorded against them. Prefer a
         # session they FINISHED, then any they opened, then the class-wide
         # count for a problem they have no session for.
-        _visits = for_slug("sessions", slug)
-        _own = next((int(s["total_chunks"]) for s in _visits
-                     if s.get("completed_at") and s.get("total_chunks")), 0) \
-            or next((int(s["total_chunks"]) for s in _visits
-                     if s.get("total_chunks")), 0)
         finished = (student_id, slug) in done
         completed += finished
-        t = tally(_own or counts.get(slug, 0), subs, finished)
+        t = tally(own_steps(for_slug("sessions", slug)) or counts.get(slug, 0),
+                  subs, finished)
 
         out = [_HEAVY, f"PROBLEM {i} of {len(problems)}: {p.get('title') or slug}",
                f"slug: {slug}", _HEAVY, "",

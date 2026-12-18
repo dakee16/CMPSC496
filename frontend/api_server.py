@@ -1934,6 +1934,24 @@ def teacher_grades(assignment_id: str, request: Request):
     return grade_sheet(get_supabase(), assignment_id)
 
 
+@app.get("/teacher/assignments/{assignment_id}/grades/download")
+def teacher_grades_download(assignment_id: str, request: Request):
+    """Every student's grade and each question's step credit, numbers only, as
+    a text file - for grading, when the class report (every message and
+    submission) is far more than is needed. Same numbers as the grade sheet;
+    the arithmetic is main/grades.grades_file."""
+    from fastapi.responses import PlainTextResponse
+    from main.grades import grades_file
+
+    require_teacher(request)
+    filename, body = grades_file(get_supabase(), assignment_id)
+    # The filename comes from the assignment name, kept to letters, digits and
+    # dashes by grades_file, so it is safe inside the quoted header.
+    return PlainTextResponse(body, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "Cache-Control": "no-store"})
+
+
 @app.get("/teacher/assignments/{assignment_id}/transcript/{student_id}")
 def teacher_transcript(assignment_id: str, student_id: str, request: Request):
     """One student's whole record on one assignment, as a text file.

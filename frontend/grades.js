@@ -214,6 +214,13 @@ $("reportAll").onclick = () => {
   openReport(`${API}/teacher/assignments/${encodeURIComponent(id)}/report`,
              "Class learning record", "ACADIA_Class.html");
 };
+// Numbers only, straight to a file - no preview, nothing to read first.
+$("gradesOnly").onclick = () => {
+  const id = $("pick").value;
+  if (!id) return;
+  saveHTML(`${API}/teacher/assignments/${encodeURIComponent(id)}/grades/download`,
+           "ACADIA_Grades.txt");
+};
 $("reportClose").onclick = closeReport;
 $("reportTab").onclick = () => window.open(reportURL, "_blank", "noopener");
 $("reportHtml").onclick = () => saveHTML(reportURL, reportName);
