@@ -227,55 +227,102 @@ def test_a_students_record_is_read_past_the_1000_row_cap(db):
     assert sorted(m["id"] for m in got) == list(range(1200))
 
 
-# ── the grades file: numbers only (18 Dec) ──────────────────────────────────
+# ── the grades PDF: numbers only (18 Dec) ───────────────────────────────────
 #
 # Daksh: the class report has EVERYTHING and is not feasible to load when all
-# that is needed is each student's grade, and each question's under it. The
-# file must say exactly what the sheet, the transcript and the report say.
+# that is needed is each student's grade, and each question's under it - as a
+# PDF. The numbers must be exactly what the sheet, the transcript and the
+# report say.
 
-def _grades_text(db):
+def _grades(db):
     from main import grades
-    return grades.grades_file(db, "hw4")
+    return grades.question_grades(db, "hw4")
 
 
-def test_the_grades_file_is_each_grade_then_each_question(db):
-    name, text = _grades_text(db)
-    assert name == "homework-4-grades.txt"
-    blocks = {b.splitlines()[0]: b.splitlines()[1:] for b in text.split("\n\n")[1:]}
-    assert blocks == {
+def _pdf_text(blob: bytes) -> str:
+    """The text drawn on every page, read back out of the PDF itself."""
+    import re
+    import zlib
+    out = []
+    for m in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", blob, re.S):
+        try:
+            out.append(zlib.decompress(m.group(1)).decode("latin-1"))
+        except zlib.error:
+            pass
+    # fpdf2 writes the page total ("of {nb}") as its own piece; rejoin it.
+    return "\n".join(re.findall(r"\((.*?)\) ?Tj", "\n".join(out))).replace(" of \n", " of ")
+
+
+def test_each_grade_then_each_question(db):
+    got = {s["username"]: (f"{s['completed']}/{s['total']}",
+                           [(q["title"], q["solved"], q["steps"], q["status"]) for q in s["questions"]])
+           for s in _grades(db)["students"]}
+    assert got == {
         # One answer passed both of put's steps: credited 2/2, as the sheet does.
-        "ana A (ana@psu.edu) - 3/4": ["  Q1. PUT - 2/2", "  Q2. GET - 3/3",
-                                      "  Q3. UPDATE - 2/2", "  Q4. CLEAR - 1/3"],
+        "ana@psu.edu": ("3/4", [("PUT", 2, 2, "completed"), ("GET", 3, 3, "completed"),
+                                ("UPDATE", 2, 2, "completed"), ("CLEAR", 1, 3, "in progress")]),
         # Ben was served a two-step get: graded out of HIS steps, not Ana's three.
-        "ben B (ben@psu.edu) - 4/4": ["  Q1. PUT - 2/2", "  Q2. GET - 2/2",
-                                      "  Q3. UPDATE - 2/2", "  Q4. CLEAR - 3/3"],
-        "cy C (cy@psu.edu) - 0/4": ["  Q1. PUT - 1/2", "  Q2. GET - 2/3",
-                                    "  Q3. UPDATE - 0/2", "  Q4. CLEAR - 0/3"],
+        "ben@psu.edu": ("4/4", [("PUT", 2, 2, "completed"), ("GET", 2, 2, "completed"),
+                                ("UPDATE", 2, 2, "completed"), ("CLEAR", 3, 3, "completed")]),
+        "cy@psu.edu": ("0/4", [("PUT", 1, 2, "in progress"), ("GET", 2, 3, "in progress"),
+                               ("UPDATE", 0, 2, "not started"), ("CLEAR", 0, 3, "not started")]),
         # Finished get long ago, recorded only in `solved`, never a session.
-        "dee D (dee@psu.edu) - 1/4": ["  Q1. PUT - 0/2", "  Q2. GET - 3/3",
-                                      "  Q3. UPDATE - 0/2", "  Q4. CLEAR - 0/3"],
-    }, text
+        "dee@psu.edu": ("1/4", [("PUT", 0, 2, "not started"), ("GET", 3, 3, "completed"),
+                                ("UPDATE", 0, 2, "not started"), ("CLEAR", 0, 3, "not started")]),
+    }
 
 
-def test_the_grades_file_agrees_with_the_grade_sheet(db):
+def test_the_grades_agree_with_the_grade_sheet(db):
     """Past the 1000-row cap too - the bug the 4 Dec fix was for."""
     db.tables["students"] += [_student("ewa", "E")]
     db.tables["mt_sessions"] += [_session(f"a-{i:04d}", "ewa", "clear", 3, False) for i in range(1100)]
     db.tables["mt_sessions"].append(_session("z-ewa-put", "ewa", "put", 2, True))
-    _name, text = _grades_text(db)
-    for sid, row in _sheet(db).items():
-        assert f"({sid}@psu.edu) - {row['completed']}/{row['total']}" in text, sid
+    mine = {s["username"]: (s["completed"], s["total"]) for s in _grades(db)["students"]}
+    sheet = {f"{sid}@psu.edu": (r["completed"], r["total"]) for sid, r in _sheet(db).items()}
+    assert mine == sheet
 
 
-def test_the_grades_file_leaves_out_instructors(db):
+def test_the_grades_leave_out_instructors(db):
     db.tables["students"].append({**_student("prof", "P"), "role": "teacher"})
-    assert "prof@psu.edu" not in _grades_text(db)[1]
+    assert "prof@psu.edu" not in {s["username"] for s in _grades(db)["students"]}
 
 
-def test_the_grades_file_with_nothing_ready_says_so(db):
+def test_the_pdf_says_what_the_numbers_say(db):
+    from main.grades_pdf import grades_pdf
+    name, blob = grades_pdf(_grades(db))
+    assert name == "homework-4-grades.pdf" and blob.startswith(b"%PDF-")
+    text = _pdf_text(blob)
+    for line in ("Homework 4", "ana A", "ana@psu.edu", "3 / 4", "75%", "Q4", "CLEAR",
+                 "In progress", "1 / 3 steps", "dee D", "Completed", "Page 1 of 1"):
+        assert line in text, (line, text[:400])
+
+
+def test_a_whole_class_paginates_and_no_name_breaks_it(db):
+    """Sixty students over several pages, a name Helvetica cannot draw, and a
+    title too long for its column: the file still builds, every student is in
+    it, and every page says which page of how many."""
+    from main.grades_pdf import grades_pdf
+    data = _grades(db)
+    one = data["students"][0]
+    data["students"] = [{**one, "name": f"Student {i}", "username": f"s{i}@psu.edu"} for i in range(58)]
+    data["students"] += [{**one, "name": "\u0141ukasz \u0150rs \u674e\u96f7", "username": "lz@psu.edu"},
+                         {**one, "questions": [{**one["questions"][0], "title": "x" * 300}]}]
+    _name, blob = grades_pdf(data)
+    text = _pdf_text(blob)
+    pages = blob.count(b"/Type /Page\n") or blob.count(b"/Type /Page ")
+    assert pages > 3, pages
+    assert all(f"s{i}@psu.edu" in text for i in range(58))
+    assert "?ukasz Ors ??" in text, "unknown letters degrade, they do not crash the class's file"
+    assert f"Page {pages} of {pages}" in text
+    assert "xxx..." in text
+
+
+def test_with_nothing_ready_the_pdf_says_so(db):
+    from main.grades_pdf import grades_pdf
     db.tables["problems"] = []
-    text = _grades_text(db)[1]
-    assert "nothing to grade" in text and "@psu.edu" not in text
+    data = _grades(db)
+    assert data["students"] == []
+    assert "nothing to grade" in _pdf_text(grades_pdf(data)[1])
 
 
 def test_only_an_instructor_can_download_the_grades(db, monkeypatch):
@@ -294,6 +341,6 @@ def test_only_an_instructor_can_download_the_grades(db, monkeypatch):
     c.cookies.set(auth.SESSION_COOKIE, auth.issue_session({**_student("prof", "P"), "role": "teacher"}))
     r = c.get(url)
     assert r.status_code == 200
-    assert r.headers["content-disposition"] == 'attachment; filename="homework-4-grades.txt"'
-    assert r.headers["content-type"].startswith("text/plain")
-    assert "ana A (ana@psu.edu) - 3/4" in r.text
+    assert r.headers["content-disposition"] == 'attachment; filename="homework-4-grades.pdf"'
+    assert r.headers["content-type"] == "application/pdf"
+    assert "ana A" in _pdf_text(r.content)

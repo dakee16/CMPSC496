@@ -1937,17 +1937,18 @@ def teacher_grades(assignment_id: str, request: Request):
 @app.get("/teacher/assignments/{assignment_id}/grades/download")
 def teacher_grades_download(assignment_id: str, request: Request):
     """Every student's grade and each question's step credit, numbers only, as
-    a text file - for grading, when the class report (every message and
-    submission) is far more than is needed. Same numbers as the grade sheet;
-    the arithmetic is main/grades.grades_file."""
-    from fastapi.responses import PlainTextResponse
-    from main.grades import grades_file
+    a PDF - for grading, when the class report (every message and submission)
+    is far more than is needed. Same numbers as the grade sheet: the arithmetic
+    is main/grades.question_grades, the drawing main/grades_pdf.py."""
+    from fastapi.responses import Response
+    from main.grades import question_grades
+    from main.grades_pdf import grades_pdf
 
     require_teacher(request)
-    filename, body = grades_file(get_supabase(), assignment_id)
+    filename, body = grades_pdf(question_grades(get_supabase(), assignment_id))
     # The filename comes from the assignment name, kept to letters, digits and
-    # dashes by grades_file, so it is safe inside the quoted header.
-    return PlainTextResponse(body, headers={
+    # dashes by grades_pdf, so it is safe inside the quoted header.
+    return Response(body, media_type="application/pdf", headers={
         "Content-Disposition": f'attachment; filename="{filename}"',
         "Cache-Control": "no-store"})
 

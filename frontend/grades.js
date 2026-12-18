@@ -219,7 +219,7 @@ $("gradesOnly").onclick = () => {
   const id = $("pick").value;
   if (!id) return;
   saveHTML(`${API}/teacher/assignments/${encodeURIComponent(id)}/grades/download`,
-           "ACADIA_Grades.txt");
+           "ACADIA_Grades.pdf");
 };
 $("reportClose").onclick = closeReport;
 $("reportTab").onclick = () => window.open(reportURL, "_blank", "noopener");

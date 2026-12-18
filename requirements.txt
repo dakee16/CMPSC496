@@ -56,6 +56,10 @@ yarl==1.23.0
 zstandard==0.25.0
 python-multipart==0.0.32
 langfuse==5.0.1
+# The "Download grades" PDF (main/grades_pdf.py). fpdf2 needs these two.
+fpdf2==2.9.0
+fonttools==4.69.1
+pillow==13.0.0
 
 # Microsoft/Entra sign-in (main/psu_auth.py) is ON HOLD, waiting on Azure
 # credentials from PSU IT. The live path is username + password (main/auth.py),
